@@ -1,7 +1,7 @@
 # Spinnaker Adventure Language (SAL)
 
-This was a system used for some text adventure games made by Trillium/Telarium
-in the mid 80s.
+This was a system used for some illustrated text adventure games made by
+Trillium/Telarium and Windham Classics in the mid 80s.
 
 AFAIK, no one has reverse engineered the virtual machine it used nor are there
 any surviving examples of the source for a game using it.  While many other
@@ -27,17 +27,33 @@ print out a disassembly of the code.  It's annotate with source location of
 jumps, words assigned to token ID when making comparisons, automatically follows
 goto chains, etc.
 
-## Images
+## Images and Sounds
 
-The program `img-convert.py` will convert the CGA format images into modern
-image files (e.g., PNGs).  I've only bothered to decode this image format, other
-systems (C64, etc.) used different formats.
+The program `img-convert.py` will convert SAL images into modern image files
+(e.g., PNGs). Likewise, the program `snd-convert.py` will convert SAL sounds
+into MIDI files.  As for the images, all SAL games and ports are currently
+working, except the MSX ports.  The sounds are still WIP; most work at this
+point, but there are a few that are not yet correctly decoded.
 
 ## Games
 
-### *Nine Princes in Amber*
+### *Nine Princes in Amber* (1985) (Apple II, Atari ST, Commodore 64, IBM)
 
 Information about how this games works, e.g. specific variables used for game
 state and the details of the fencing game.
 
 [Amber information](./docs/amber.md)
+
+## Other SAL Games
+
+#### *Amazon* (1984) (Commodore 64, IBM, Atari ST, Macintosh)*
+#### *Dragonworld* (1984) (Apple II, Commodore 64, IBM, Macintosh)
+#### *Fahrenheit 451* (1984) (Apple II, Commodore 64, IBM, Atari ST, Macintosh)
+#### *Perry Mason: The Case of the Mandarin Murder* (1985) (Apple II, Commodore 64, IBM, Atari ST)
+#### *Rendezvous with Rama* (1984) (Apple II, Commodore 64, IBM)
+#### *Treasure Island* (1985) (Apple II, Commodore 64, IBM, Atari ST)
+#### *Wizard of Oz* (1984) (Apple II, Commodore 64, IBM)
+
+* = Note the Apple II version of Amazon was not a SAL game; this was a
+game that Spinnaker purchased from Michael Crichton which they later
+converted to SAL for the other ports.

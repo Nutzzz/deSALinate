@@ -2,7 +2,7 @@
 # Decoder for SAL scenes
 # Copyright © 2026 Trent Piepho <tpiepho@gmail.com>
 
-import amb
+import sal
 from pathlib import Path
 import argparse
 
@@ -25,12 +25,12 @@ default offset will be the location in the scene file.
     parser.add_argument("-l", "--location", help="Address of scene in memory", type=lambda x: int(x,0), default=None)
     args = parser.parse_args()
 
-    tokens = amb.tokens(args.token)
-    vocab = amb.vocab(args.vocab)
-    scenes = amb.scenes(args.dib)
+    tokens = sal.tokens(args.token)
+    vocab = sal.vocab(args.vocab)
+    scenes = sal.scenes(args.dib)
 
-    strings, sal, offset = amb.scene(args.input, tokens)
+    strings, sal, offset = sal.scene(args.input, tokens)
     if args.location is None:
         args.location = offset
 
-    amb.decode2(strings, sal, args.location, voc=vocab, scenes=scenes)
+    sal.decode2(strings, sal, args.location, voc=vocab, scenes=scenes)
