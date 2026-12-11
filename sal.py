@@ -952,11 +952,17 @@ def image_c64(file:Path) -> Image.Image:
             run -= 1
     return img
 
+MAC_MAX_WIDTH, MAC_MAX_HEIGHT = 480, 300
+
 def image_mac(file:Path, packbits=False) -> Image.Image:
     """ Decode a Macintosh 1bpp image, either SAL nibble-RLE or PackBits compressed. """
     data = file.read_bytes()
+    if len(data) < 0x16:
+        raise RuntimeError("Not a Mac image: file too short")
     width = (data[0] << 8) | data[1]
     height = (data[2] << 8) | data[3]
+    if not (0 < width <= MAC_MAX_WIDTH and 0 < height <= MAC_MAX_HEIGHT):
+        raise RuntimeError(f"Not a Mac image: size {width}x{height} is out of range")
     img = Image.new("1", (width, height), 1)
 
     if packbits:
@@ -1050,7 +1056,7 @@ def sound_decode(file:Path, port:str="ibm") -> tuple[int, list[Note]]:
 
     def next_channel() -> int:
         c = channel + 1
-        if c == 10:     # skip percussion
+        if c == 10:     # skip percussion channel (shouldn't be necessary; max channels should be 4)
             c += 1
         return min(c, 16)
 
@@ -1220,6 +1226,221 @@ def sound_save(snd:tuple[int, list[Note]], filename:Path, port:str="ibm") -> Non
     beat_len, notes = snd
     Path(filename).write_bytes(to_midi(beat_len, notes))
 
+GAMES = ["AMZ", "DGW", "F451", "AMB", "PMN", "RDV", "TRI", "WOZ"]
+
+# Non-media files, as in Program.cs's ScreenMediaFiles()/addlStrFiles
+_ADDL_STR_FILES = {"0", "1", "A", "B", "C", "DIR", "NEWDATA", "SAVED", "TRILL", "VOLT"}
+_NOT_MEDIA = {
+    "apple": {"IO", "PARAM", "STARTUP", "ENGINE_RO", "LIGHTTXT", "HELLO", "V", "WOODSHED"},
+    "c64": {"KERN_C64", "STAGE2", "9 PRINCESS AMBER", "BRANDFEN", "BRANDFIG", "CARDPIX", "JUL_LIB", "JULIANFE",
+            "RANDENTER", "AMAZON", "DISK", "FAHRENHEIT 451", "PERRY MASON", "REND.WITH RAMA", "TREASURE ISLAND",
+            "WIZARD OF OZ"},
+    "ibm": {"CARDPIX", "8", "CAVERN2"},
+    "mac": {"DUMMY1", "PARAM"},
+}
+
+def is_media(file:Path, port:str, snd:bool, game:Optional[str]=None) -> bool:
+    """
+    Guess whether a file is a picture (snd=False) or sound (snd=True) file for the port.
+    Adapted from GetMediaFileList()/ScreenMediaFiles() in Program.cs; there can be false positives.
+    `game` is the game abbreviation (see GAMES); if None, all games are considered.
+    """
+    port = base_port(port)
+    name = file.name.upper()
+    ext = file.suffix.upper()
+    stem = file.stem.upper() if ext else name
+    abbrevs = [game.upper()] if game else GAMES
+
+    # Extension-based rules
+    if port == "ibm" and (ext in (".IB", ".JR")):
+        return snd
+    if port == "atari" and ext in (".GST", ".MST"):
+        return snd == (ext == ".MST")
+    if port == "msx":
+        if ext == ".MUS":
+            return snd
+        if ext == ".DIB":
+            return not snd
+        # MSX pictures are <prefix><digit> with no extension, e.g. P1, D12
+        if not ext and name.startswith("MUS"):
+            return snd
+        if not ext and len(name) > 1 and name[0] in "PD" and name[1].isdigit():
+            return not snd
+        return False
+    if ext:
+        return False
+
+    if name in _ADDL_STR_FILES or name in abbrevs or name in _NOT_MEDIA.get(port, set()):
+        return False
+    if port == "apple" and name.startswith("TWOZ0"):
+        return False
+    if port == "ibm" and (name.startswith("R_DECK") or (name.startswith("CEL") and name.endswith("Q"))):
+        return False
+
+    if "AMB" in abbrevs:
+        if name in ("AMBGLOB", "AMBINIT"):
+            return False
+        if name == "AMBER":
+            return not snd
+    if "F451" in abbrevs and name.startswith("F4") and len(name) > 5:
+        return snd
+    if "WOZ" in abbrevs and (name.startswith("WM") or name.startswith("TRIOP")):
+        return snd
+    if name in ("TRILLIUM", "TELARIUM", "WINDHAM"):
+        return snd
+    if any(name.startswith(a) for a in abbrevs):
+        return snd
+    return not snd
+
+def room_path(folder:Path, port:str, game:str) -> Path:
+    """ Path of the room directory file, as in GetRoomPath() in Program.cs. """
+    port = {"macpb": "mac", "atarinew": "atari"}.get(port, port)
+    if port == "atari":
+        return folder / ("DIR" if game == "F451" else f"{game}.DST")
+    if game in ("AMB", "PMN"):
+        ext = {"apple": ".DAP", "c64": ".DC6", "ibm": ".DIB"}.get(port)
+        if ext:
+            return folder / (game + ext)
+    return folder / "DIR"
+
+def rooms(folder:Path, port:str, game:Optional[str]=None) -> dict[int, tuple[str, str]]:
+    """
+    Read room list (number -> (disk, room name)) from the room directory file(s) in `folder`,
+    as in GetRooms() in Program.cs.  Entries are "<disk>:<roomname>" lines ended by 0x1A.
+    Special rooms (e.g., global/setup files) are numbered from 0x80.  MSX isn't supported,
+    since its room list is inside the executable.  If `game` is None, all games are tried.
+    """
+    port = base_port(port)
+    result:dict[int, tuple[str, str]] = {}
+    if port == "msx":
+        return result
+    special = {"AMB": {"ambopen", "ambglob", "defaults"}, "PMN": {"find_per", "gmsetup"},
+               "WOZ": {"demo", "globals", "flavor", "examine"}}
+    for g in ([game.upper()] if game else GAMES):
+        for base in (folder, folder / g):
+            path = room_path(base, port, g)
+            if not path.is_file():
+                continue
+            data = path.read_bytes()
+            if port == "apple":
+                data = data[3:]
+            elif port == "c64":
+                data = data[2:]
+            i, j = len(result), 0x80
+            for room in data.split(b"\r\n"):
+                if not room or room[0] == 0x1A:
+                    break
+                s = room.decode("ascii", errors="replace")
+                if len(s) <= 2:
+                    continue
+                disk, name = s[0], s[2:]
+                if name in special.get(g, ()):
+                    while j in result: j += 1
+                    result[j] = (disk, name)
+                else:
+                    while i in result: i += 1
+                    result[i] = (disk, name)
+            break
+    return result
+
+def infer_game(folder:Path) -> Optional[str]:
+    """
+    Infer the game abbreviation from the contents of a folder: a file named after the game
+    (e.g., "AMB" or "AMB.V"), or, for Atari ST, a subfolder named after the game.
+    Returns None if there isn't exactly one match.
+    """
+    try:
+        entries = {e.name.upper(): e for e in folder.iterdir()}
+    except OSError:
+        return None
+    found = [g for g in GAMES
+             if (g in entries and (entries[g].is_file() or entries[g].is_dir()))
+             or any(n.startswith(g + ".") and e.is_file() for n, e in entries.items())]
+    return found[0] if len(found) == 1 else None
+
+def base_port(port:str) -> str:
+    """ Normalize port variants (macpb, atarinew) and C# abbreviations (AII, AST, ...) to a base port name. """
+    p = port.lower()
+    p = {"aii": "apple", "ast": "atari", "ibm": "ibm", "msx": "msx"}.get(p, p)
+    return {"macpb": "mac", "atarinew": "atari"}.get(p, p)
+
+def pds_list(file:Path, port:str) -> list[tuple[str, int, int]]:
+    """
+    Read the directory of a PDS container file, as in OpenPds() in Program.cs.
+    Returns (name, begin, end) for each contained file, with end being inclusive.
+    """
+    port = base_port(port)
+    data = file.read_bytes()
+    eof = len(data) - 1
+
+    def name_at(pos:int, size:int) -> str:
+        name = ""
+        for k, b in enumerate(data[pos:pos+size]):
+            if k > 0 and b in (0, 0x20):
+                break
+            name += chr(b)
+        return name
+
+    files:list[tuple[str, int, int]] = []
+    if port == "mac":
+        # Header is the first file address (as 2 bytes, repeated), then 12-byte entries: name[8], ???, length[2]
+        first = (data[0] << 8) | data[1]
+        count = (first - 8 - 2) // 12
+        begin = first
+        for n in range(count):
+            e = 10 + n * 12
+            length = (data[e+10] << 8) | data[e+11]
+            end = min(begin + length - 1, eof)
+            files.append((name_at(e, 8), begin, end))
+            begin = end + 1
+        return files
+
+    off = 3 if port == "apple" else 0   # Apple II has a 3-byte prefix
+    count = data[off]
+    entries = []
+    for n in range(count + 1):          # last entry is the end of the final file
+        e = off + 2 + n * 18
+        addr = min(data[e+14] | (data[e+15] << 8) | (data[e+16] << 16), eof + 1)
+        entries.append((name_at(e, 12), addr))
+    for (name, begin), (_, nxt) in zip(entries, entries[1:]):
+        # Apple II file regions overlap the next file by 3 bytes
+        end = min(nxt + 2, eof) if port == "apple" else nxt - 1
+        files.append((name, begin, end))
+    return files
+
+def pds_extract(file:Path, port:str, outdir:Path) -> list[Path]:
+    """ Extract all files in a PDS container into `outdir`; returns the paths written. """
+    data = file.read_bytes()
+    outdir.mkdir(parents=True, exist_ok=True)
+    written = []
+    for name, begin, end in pds_list(file, port):
+        safe = "".join(c if c.isalnum() or c in "._- " else "_" for c in name).strip() or "unnamed"
+        out = outdir / safe
+        out.write_bytes(data[begin:end+1])
+        written.append(out)
+    return written
+
+def pds_files(folder:Path, port:str) -> list[Path]:
+    """ Find PDS container files in a game folder (GRAPHPDS*/MUSICPDS* on Apple II/Atari ST, *.pds on Mac). """
+    port = {"macpb": "mac", "atarinew": "atari"}.get(port, port)
+    if port == "mac":
+        pats = ["*.pds"]
+    elif port in ("apple", "atari"):
+        pats = ["GRAPHPDS*", "MUSICPDS*"]
+    else:
+        return []
+    return sorted(f for p in pats for f in folder.glob(p) if f.is_file() and f.name.lower() != "names.pds")
+
+def media_files(pattern:Path, port:str, snd:bool, game:Optional[str]=None) -> list[Path]:
+    """ Expand a wildcard path, keeping only files that look like picture or sound files (not rooms).
+    If `game` isn't given, it's inferred from the path when possible. """
+    if pattern.is_dir():
+        pattern = pattern / "*"
+    game = game or infer_game(pattern.parent)
+    names = {n.upper() for _, n in rooms(pattern.parent, port, game).values()}
+    return sorted(f for f in pattern.parent.glob(pattern.name)
+                  if f.is_file() and f.name.upper() not in names and is_media(f, port, snd, game))
+
 
 def image(file:Path, port:str="ibm") -> Image.Image:
     """ Decode an image file for the given port (see PORTS) into a PIL image. """
@@ -1227,7 +1448,7 @@ def image(file:Path, port:str="ibm") -> Image.Image:
         case "ibm": return image_ibm(file)
         case "apple": return image_apple(file)
         case "atari": return image_atari(file)
-        #case "atarinew" return image_atari(file)
+        case "atarinew": return image_atari(file) # atarinew is for sound files, but allow it here
         case "c64": return image_c64(file)
         case "mac": return image_mac(file)
         case "macpb": return image_mac(file, packbits=True)
@@ -1242,7 +1463,7 @@ def image_save(img:Image.Image, filename:Path, port:str="ibm", scale:int=1, keep
         case "ibm": correction = 5 / 6      # IBM CGA: ~0.83
         case "apple": correction = 64 / 35  # Apple II HIRES: ~1.83 (32:35 x2)
         case "atari": correction = 10 / 6   # Atari ST Low Resolution: ~1.67 (5:6 x2)
-        #case "atarinew": correction = 10 / 6 # Atari ST Low Resolution: ~1.67 (5:6 x2)
+        case "atarinew": correction = 10 / 6 # atarinew is for sound files, but allow it here
         case "c64": correction = 3 / 2      # Commodore 64 Multicolor: NTSC=1.5; PAL 118:63=~1.87
         case "mac": correction = 1.0        # Mac: square pixels
         case "macpb": correction = 1.0      # Mac: square pixels

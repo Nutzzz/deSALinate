@@ -27,6 +27,12 @@ print out a disassembly of the code.  It's annotate with source location of
 jumps, words assigned to token ID when making comparisons, automatically follows
 goto chains, etc.
 
+## PDS Archives
+
+The program `pds-extract.py` will extract the contents of PDS archives. These
+files contain images and sounds for the Apple II version of *Amber*, and all
+of the Mac and Atari ST ports.
+
 ## Images and Sounds
 
 The program `img-convert.py` will convert SAL images into modern image files
